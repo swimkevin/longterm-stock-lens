@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '4.6.4';
+const APP_VERSION = '4.6.5';
 
 function updateReloadURL(pathname, v, hash) {
   return pathname + '?v=' + encodeURIComponent(v) + (hash || '');
@@ -456,6 +456,7 @@ function rescheduleReview(idea, months, today) {
 
 const DEFAULT_REVIEW_MONTHS = 3;
 const MAX_IMPORT_IDEAS = 1000;
+const MAX_IMPORT_BYTES = 5000000;
 
 function reviewAtOf(idea) {
   if (isPlausibleLocalDate(idea.reviewAt || '')) return idea.reviewAt;
@@ -791,7 +792,7 @@ function migrateV2ToV3(parsed) {
   const upgraded = blankStore();
   upgraded.ideas = (parsed.ideas || []).map(normalizeIdea);
   upgraded.trends = resetOrphanedTrends(dedupeTrendIds((parsed.trends || []).map(normalizeTrend)), upgraded.ideas);
-  upgraded.glossary = parsed.glossary || {};
+  upgraded.glossary = (parsed.glossary && typeof parsed.glossary === 'object' && !Array.isArray(parsed.glossary)) ? parsed.glossary : {};
   upgraded.quizProfile = parsed.quizProfile || null;
   return upgraded;
 }
@@ -807,7 +808,7 @@ function migrateStore(raw) {
   else if (raw && Array.isArray(raw.ideas)) {
     store.ideas = raw.ideas.map(normalizeIdea);
     store.trends = resetOrphanedTrends(dedupeTrendIds((Array.isArray(raw.trends) ? raw.trends : []).map(normalizeTrend)), store.ideas);
-    store.glossary = raw.glossary || {};
+    store.glossary = (raw.glossary && typeof raw.glossary === 'object' && !Array.isArray(raw.glossary)) ? raw.glossary : {};
     store.quizProfile = raw.quizProfile || null;
     return store;
   } else {
@@ -925,7 +926,10 @@ function normalizeIdea(rawIdea) {
   return idea;
 }
 
+let loadDiscardedData = false;
+
 function loadStore() {
+  loadDiscardedData = false;
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return blankStore();
@@ -940,12 +944,13 @@ function loadStore() {
       });
       if (parsed.trends !== undefined && parsed.trends !== null && !Array.isArray(parsed.trends)) {
         try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {}
+        loadDiscardedData = true;
         parsed.trends = [];
       } else {
         parsed.trends = dedupeTrendIds(Array.isArray(parsed.trends) ? parsed.trends.map(normalizeTrend) : []);
       }
       parsed.trends = resetOrphanedTrends(parsed.trends, parsed.ideas);
-      parsed.glossary = (parsed.glossary && typeof parsed.glossary === 'object') ? parsed.glossary : {};
+      parsed.glossary = (parsed.glossary && typeof parsed.glossary === 'object' && !Array.isArray(parsed.glossary)) ? parsed.glossary : {};
       const qp = parsed.quizProfile;
       if (qp !== null && qp !== undefined) {
         const knownBand = qp && typeof qp === 'object' && !Array.isArray(qp) && BANDS.some(b => b.label === qp.bandLabel);
@@ -960,10 +965,12 @@ function loadStore() {
     }
     if (parsed && parsed.schema === SCHEMA_VERSION && !Array.isArray(parsed.ideas)) {
       try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {}
+      loadDiscardedData = true;
       return blankStore();
     }
     if (parsed && parsed.schema === 2 && !Array.isArray(parsed.ideas)) {
       try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {}
+      loadDiscardedData = true;
       return blankStore();
     }
     if (parsed && parsed.schema === 2 && Array.isArray(parsed.ideas)) {
@@ -997,6 +1004,7 @@ function loadStore() {
       const raw = localStorage.getItem(STORE_KEY);
       if (raw) localStorage.setItem(STORE_KEY + '-corrupt-backup', raw);
     } catch (e2) {  }
+    loadDiscardedData = true;
     return blankStore();
   }
 }
@@ -1021,6 +1029,8 @@ function showCorruptNotice() {
   try {
     if (!localStorage.getItem(STORE_KEY + '-corrupt-backup')) return;
     if (localStorage.getItem(STORE_KEY + '-corrupt-notice-dismissed')) return;
+    const fresh = !(store.ideas && store.ideas.length) && !(store.trends && store.trends.length);
+    if (!fresh && !loadDiscardedData) return;
     const n = document.createElement('div');
     n.id = 'corrupt-notice';
     n.className = 'notice-banner';
@@ -1122,7 +1132,7 @@ function updateIdea(id, fn) {
     next.updatedAt = todayISO();
     return next;
   });
-  saveStore(store);
+  return saveStore(store);
 }
 
 function openIdeas(today) {
@@ -1226,7 +1236,7 @@ function renderQuizResult(band, total, max, savedDate, answersRestored, capNote)
       ? 'Saved ' + esc(savedDate) + scorePart + (answersRestored
         ? ' — answers filled in below; change any and resubmit to update.'
         : ' — saved before answers were kept; answer below to store them with your result.')
-      : 'Score ' + esc(total) + ' / ' + esc(max) + ' — educational starting point, not advice.') + '</p>' +
+      : (hasScore ? 'Score ' + esc(total) + ' / ' + esc(max) + ' — ' : '') + 'educational starting point, not advice.') + '</p>' +
     '<div class="alloc-bar" role="img" aria-label="Suggested allocation: ' + esc(band.index) + ' percent index funds, ' + esc(band.conv) + ' percent individual stocks">' +
       '<div class="alloc-index" style="width:' + esc(band.index) + '%">' + esc(band.index) + '% index</div>' +
       '<div class="alloc-conv" style="width:' + esc(band.conv) + '%">' + (tinyConv ? '' : convText) + '</div>' +
@@ -1486,8 +1496,8 @@ function sectionShell(title, hint) {
 }
 
 let pendingDetailReview = null;
-let pendingReviewsForm = null;
-let skipReviewsFormRestore = false;
+let pendingReviewsForms = {};
+let skipReviewsFormFor = null;
 let skipDetailReviewRestore = false;
 let thesisDraftTimer = null;
 
@@ -1625,7 +1635,7 @@ function renderIdeaDetail(idea) {
     draftStatus.classList.add('hidden');
     clearTimeout(thesisDraftTimer);
     thesisDraftTimer = setTimeout(() => {
-      updateIdea(idea.id, i => {
+      const savedOk = updateIdea(idea.id, i => {
         i.thesis = i.thesis || {};
         i.thesis.belief = belief.value;
         i.thesis.falsify = falsify.value;
@@ -1635,7 +1645,7 @@ function renderIdeaDetail(idea) {
         }
       });
       thesisDraftTimer = null;
-      draftStatus.textContent = 'Draft saved ✓';
+      draftStatus.textContent = savedOk === false ? 'Not saved — storage may be full' : 'Draft saved ✓';
       draftStatus.classList.remove('hidden');
     }, 800);
   };
@@ -1658,7 +1668,7 @@ function renderIdeaDetail(idea) {
       return;
     }
     if (hint) hint.remove();
-    updateIdea(idea.id, i => {
+    const savedOk = updateIdea(idea.id, i => {
       i.thesis = { belief: words, falsify: falsify.value.trim() };
       const sealed = sealThesis(i);
       if (sealed !== i) Object.assign(i, sealed);
@@ -1670,7 +1680,7 @@ function renderIdeaDetail(idea) {
       }
     });
     renderIdeaDetail(getIdea(idea.id));
-    announce('What you think is saved and locked in');
+    announce(savedOk === false ? 'Couldn\u2019t save \u2014 storage may be full' : 'What you think is saved and locked in');
   });
   th.appendChild(draftStatus);
   th.appendChild(saveBtn);
@@ -1951,14 +1961,12 @@ function renderReviews() {
   const today = todayISO();
   const due = dueIdeas(today);
   const box = $('reviews-list');
-  if (!skipReviewsFormRestore) {
-    const openForm = box.querySelector('.review-form');
-    if (openForm) {
-      const card = openForm.closest('.entry');
-      pendingReviewsForm = Object.assign({ ideaId: card && card.dataset.ideaId }, captureReviewFormState(openForm));
-    }
-  }
-  skipReviewsFormRestore = false;
+  box.querySelectorAll('.review-form').forEach(openForm => {
+    const card = openForm.closest('.entry');
+    const id = card && card.dataset.ideaId;
+    if (id && id !== skipReviewsFormFor) pendingReviewsForms[id] = captureReviewFormState(openForm);
+  });
+  skipReviewsFormFor = null;
   box.innerHTML = '';
   const upcoming = openIdeas(today).filter(i => !isReviewDue(i, today))
     .sort((a, b) => (reviewAtOf(a) || '').localeCompare(reviewAtOf(b) || ''));
@@ -2071,19 +2079,18 @@ function renderReviews() {
       box.appendChild(card);
     });
   }
-  if (pendingReviewsForm) {
-    const saved = pendingReviewsForm;
-    pendingReviewsForm = null;
-    const idea = due.find(i => i.id === saved.ideaId);
-    if (idea) {
-      const card = box.querySelector('.entry[data-idea-id="' + idea.id + '"]');
-      if (card) {
-        renderReviewForm(card, idea);
-        const form = card.querySelector('.review-form');
-        if (form) fillReviewForm(form, saved);
-      }
+  const savedForms = pendingReviewsForms;
+  pendingReviewsForms = {};
+  due.forEach(idea => {
+    const saved = savedForms[idea.id];
+    if (!saved) return;
+    const card = box.querySelector('.entry[data-idea-id="' + idea.id + '"]');
+    if (card) {
+      renderReviewForm(card, idea);
+      const form = card.querySelector('.review-form');
+      if (form) fillReviewForm(form, saved);
     }
-  }
+  });
 }
 
 function renderReviewForm(card, idea, onDone) {
@@ -2251,11 +2258,11 @@ function renderReviewForm(card, idea, onDone) {
       outcome, reasonMatch, note: ta.value.trim(), nextMonths: sel.value,
       priceNow: isFinite(pn) && pn > 0 ? pn : null,
     }, todayISO());
-    updateIdea(idea.id, () => { captureThesisDraft(updated); return updated; });
-    announce('Check-in saved');
+    const savedOk = updateIdea(idea.id, () => { captureThesisDraft(updated); return updated; });
+    announce(savedOk === false ? 'Check-in not saved \u2014 storage may be full' : 'Check-in saved');
     renderIdeasHome();
     skipDetailReviewRestore = true;
-    if (card.closest('#reviews-list')) skipReviewsFormRestore = true;
+    if (card.closest('#reviews-list')) skipReviewsFormFor = idea.id;
     renderReviews();
     if (onDone) onDone();
     else {
@@ -2268,7 +2275,7 @@ function renderReviewForm(card, idea, onDone) {
   const cancel = document.createElement('button');
   cancel.className = 'btn';
   cancel.textContent = 'Cancel';
-  cancel.addEventListener('click', () => { captureThesisDraft(getIdea(idea.id)); saveStore(store); skipDetailReviewRestore = true; if (card.closest('#reviews-list')) skipReviewsFormRestore = true; if (onDone) { onDone(); } else { renderReviews(); const h = document.querySelector('#screen-reviews h1'); if (h) { h.setAttribute('tabindex', '-1'); h.focus(); } } });
+  cancel.addEventListener('click', () => { captureThesisDraft(getIdea(idea.id)); saveStore(store); skipDetailReviewRestore = true; if (card.closest('#reviews-list')) skipReviewsFormFor = idea.id; if (onDone) { onDone(); } else { renderReviews(); const h = document.querySelector('#screen-reviews h1'); if (h) { h.setAttribute('tabindex', '-1'); h.focus(); } } });
   row.appendChild(cancel);
   form.appendChild(row);
   card.appendChild(form);
@@ -2457,7 +2464,7 @@ function updateTrend(id, fn) {
     next.updatedAt = todayISO();
     return next;
   });
-  saveStore(store);
+  return saveStore(store);
 }
 
 function focusTrendButton(trendId, label, prefix) {
@@ -2540,11 +2547,11 @@ function trendRow(trend) {
     save.className = 'btn';
     save.textContent = 'Save lesson';
     save.addEventListener('click', () => {
-      updateTrend(trend.id, t => setTrendLesson(t, ta.value));
+      const savedOk = updateTrend(trend.id, t => setTrendLesson(t, ta.value));
       delete trendLessonDrafts[trend.id];
       const orig = save.textContent;
-      save.textContent = 'Saved ✓';
-      announce('Lesson saved');
+      save.textContent = savedOk === false ? 'Not saved' : 'Saved ✓';
+      announce(savedOk === false ? 'Lesson not saved \u2014 storage may be full' : 'Lesson saved');
       save.disabled = true;
       setTimeout(() => { save.textContent = orig; save.disabled = false; }, 1200);
     });
@@ -3008,9 +3015,9 @@ function dedupeTrendIds(trends) {
 function importJSONBackup(file) {
   const btn = $('import-json');
   const orig = btn.textContent;
-  if (file && typeof file.size === 'number' && file.size > 1000000) {
-    btn.textContent = 'File too large — over 1 MB';
-    announce('File too large — over 1 MB');
+  if (file && typeof file.size === 'number' && file.size > MAX_IMPORT_BYTES) {
+    btn.textContent = 'File too large — over 5 MB';
+    announce('File too large — over 5 MB');
     setTimeout(() => { btn.textContent = orig; }, 2500);
     return;
   }
@@ -3268,6 +3275,6 @@ if (typeof globalThis !== 'undefined') {
     trendToIdea, migrateV2ToV3, dedupeTrendIds, capStr, oneLine, pctMove,
     applyReview, trackRecord, calibration, sealThesis, buildAnalyzePrompt,
     journalToJSON, journalToMarkdown, importIdeasFromJSON, importJSONBackup, resetOrphanedTrends, migrateStore, normalizeIdea, reloadJournal, loadStore, saveStore, SCHEMA_VERSION, STORE_KEY, renderQuizResult,
-    APP_VERSION, updateReloadURL, isNewerVersion };
+    APP_VERSION, updateReloadURL, isNewerVersion, MAX_IMPORT_BYTES };
 }
 })();

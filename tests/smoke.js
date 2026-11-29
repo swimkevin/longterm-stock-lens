@@ -1900,6 +1900,14 @@ async function main() {
   const noScoreRes = document.getElementById('quiz-result');
   assert(!/Score\s*\//.test(noScoreRes.textContent), 'known band without total/max shows no blank "Score /"');
 
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: {},
+    quizProfile: { bandLabel: 'Balanced', answers: [99, 99, 99, 99, 99, 99] } }));
+  L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="profile"]').click();
+  const noDateRes = document.getElementById('quiz-result');
+  assert(!/Score\s*\//.test(noDateRes.textContent) && !noDateRes.textContent.includes('undefined'),
+    'known band with invalid answers and no date/total shows no blank "Score /"');
+
   window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: {}, quizProfile: null }));
   L.reloadJournal();
   document.querySelector('.nav-btn[data-nav="profile"]').click();
@@ -2071,9 +2079,18 @@ async function main() {
     'hostile import reports what it dropped (got ' + JSON.stringify(hostileRes.skipped) + ')');
   assert(L.importIdeasFromJSON('[]').error === 'empty', 'import of an empty list is refused, not a silent wipe');
   assert(L.importIdeasFromJSON('{"ideas":[]}').error === 'empty', 'import of an empty wrapped list is refused too');
-  const bigFile = new window.File(['x'.repeat(1000001)], 'big.json', { type: 'application/json' });
+  const bigFile = new window.File(['x'.repeat(L.MAX_IMPORT_BYTES + 1)], 'big.json', { type: 'application/json' });
   L.importJSONBackup(bigFile);
-  assert(document.getElementById('import-json').textContent === 'File too large — over 1 MB', 'oversized backup file is refused before parsing');
+  assert(document.getElementById('import-json').textContent === 'File too large — over 5 MB', 'oversized backup file is refused before parsing');
+  const maxIdeas = [];
+  for (let i = 0; i < 1000; i++) {
+    const ex = L.makeIdea('Export Co ' + i, 'T' + i, '2026-10-01');
+    ex.thesis = { belief: 'B'.repeat(2000), falsify: 'F'.repeat(500) };
+    ex.notes = ['N'.repeat(200)];
+    maxIdeas.push(ex);
+  }
+  assert(L.journalToJSON(maxIdeas).length <= L.MAX_IMPORT_BYTES,
+    'a max-size 1000-idea export fits the import cap, so the app can re-import its own backup');
 
   // ---- v4.6.3: adversarial-audit fixes ----
   console.log('audit fixes v4.6.3:');
@@ -2238,6 +2255,68 @@ async function main() {
   assert(document.activeElement === document.querySelector('#quiz-result h3'),
     'a completed quiz submit moves focus to the result heading');
 
+  // ---- v4.6.5: adversarial-audit fixes, round 9 ----
+  console.log('audit fixes v4.6.5:');
+  const savedKey465 = window.localStorage.getItem(KEY);
+  const savedBackup465 = window.localStorage.getItem(KEY + '-corrupt-backup');
+  const duePair465 = [seedIdea('Due A', { reviewAt: '2026-11-01' }), seedIdea('Due B', { reviewAt: '2026-11-01' })];
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: duePair465, trends: [], glossary: {}, quizProfile: null }));
+  L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="reviews"]').click();
+  const dueCards465 = document.querySelectorAll('#reviews-list .entry.due');
+  assert(dueCards465.length === 2, 'two due cards render for the two-form check (got ' + dueCards465.length + ')');
+  const openDueForm465 = (card, note) => {
+    card.querySelector('.btn.primary').click();
+    const f = card.querySelector('.review-form');
+    f.querySelector('textarea').value = note;
+    return f;
+  };
+  openDueForm465(dueCards465[0], 'NOTE-A-KEEP');
+  const formB465 = openDueForm465(dueCards465[1], 'NOTE-B-KEEP');
+  assert(document.querySelectorAll('#reviews-list .review-form').length === 2, 'two check-in forms can be open at once');
+  Array.from(formB465.querySelectorAll('.chips')[1].querySelectorAll('.chip')).find(b => b.textContent === 'Still holds up').click();
+  Array.from(formB465.querySelectorAll('button')).find(b => b.textContent === 'Save check-in').click();
+  const notesAfterSave465 = Array.from(document.querySelectorAll('#reviews-list textarea')).map(t => t.value);
+  assert(notesAfterSave465.includes('NOTE-A-KEEP'), 'saving one check-in keeps the other open draft (notes left: ' + JSON.stringify(notesAfterSave465) + ')');
+  assert(document.querySelectorAll('#reviews-list .review-form').length === 1, 'only the unsaved form stays open after saving one');
+
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [seedIdea('Due C', { reviewAt: '2026-11-01' }), seedIdea('Due D', { reviewAt: '2026-11-01' })], trends: [], glossary: {}, quizProfile: null }));
+  L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="reviews"]').click();
+  const dueCards465b = document.querySelectorAll('#reviews-list .entry.due');
+  openDueForm465(dueCards465b[0], 'NOTE-C-KEEP');
+  const formD465 = openDueForm465(dueCards465b[1], 'NOTE-D-KEEP');
+  Array.from(formD465.querySelectorAll('button')).find(b => b.textContent === 'Cancel').click();
+  const notesAfterCancel465 = Array.from(document.querySelectorAll('#reviews-list textarea')).map(t => t.value);
+  assert(notesAfterCancel465.includes('NOTE-C-KEEP'), 'cancelling one check-in keeps the other open draft (notes left: ' + JSON.stringify(notesAfterCancel465) + ')');
+  const dueCards465c = document.querySelectorAll('#reviews-list .entry.due');
+  openDueForm465(dueCards465c[1], 'NOTE-D-KEEP');
+  document.querySelector('.nav-btn[data-nav="reviews"]').click();
+  const notesAfterNav465 = Array.from(document.querySelectorAll('#reviews-list textarea')).map(t => t.value);
+  assert(notesAfterNav465.includes('NOTE-C-KEEP') && notesAfterNav465.includes('NOTE-D-KEEP'),
+    'two open check-in drafts both survive a tab re-click (notes: ' + JSON.stringify(notesAfterNav465) + ')');
+
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: [], quizProfile: null }));
+  const loadedArr465 = L.loadStore();
+  assert(!Array.isArray(loadedArr465.glossary) && typeof loadedArr465.glossary === 'object',
+    'a glossary stored as an array loads as an empty object, not an array');
+  assert(!Array.isArray(L.migrateStore({ ideas: [], trends: [], glossary: [], quizProfile: null }).glossary),
+    'fallthrough migration resets an array glossary instead of passing it through');
+  assert(!Array.isArray(L.migrateV2ToV3({ schema: 2, ideas: [], trends: [], glossary: [] }).glossary),
+    'v2 migration resets an array glossary instead of passing it through');
+  L.reloadJournal();
+  const peQuiz465 = document.querySelectorAll('#glossary .gloss')[0].querySelectorAll('.lesson-quiz .q');
+  [0, 1, 1].forEach((idx, qi) => peQuiz465[qi].querySelectorAll('.opt-btn')[idx].click());
+  assert(readStore().glossary['P/E'] && readStore().glossary['P/E'].best === 3,
+    'lesson progress persists when the stored glossary started as an array (P/E best = 3)');
+  L.reloadJournal();
+  assert(readStore().glossary['P/E'] && readStore().glossary['P/E'].best === 3,
+    'lesson progress survives a reload after an array-glossary repair');
+
+  if (savedKey465 === null) window.localStorage.removeItem(KEY); else window.localStorage.setItem(KEY, savedKey465);
+  if (savedBackup465 === null) window.localStorage.removeItem(KEY + '-corrupt-backup'); else window.localStorage.setItem(KEY, savedBackup465);
+  L.reloadJournal();
+
   // ---- v4.6.1: shared live region + director-critique polish ----
   console.log('live region + polish:');
   const liveEl = document.getElementById('live-region');
@@ -2396,6 +2475,8 @@ async function main() {
     'the focus-visible ring covers the filter, prompt textareas, plain links, and discover inputs too');
   assert(cssSrc.includes('.screen h1:focus { outline: none; }'),
     'screen headings take no focus ring when showScreen lands focus on them (they are not tab stops)');
+  assert(cssSrc.includes('#learn-lessons, #learn-principles, #learn-wisdom, #learn-checklist, #learn-more, #accounts-part { scroll-margin-top: 5.5rem; }'),
+    'Learn "On this page" targets clear the sticky topbar instead of landing under it');
 
   const realErrors = errors.filter(e => !e.includes('Not implemented'));
   assert(realErrors.length === 0, 'no script errors across the whole run (' + realErrors.length + ' real of ' + errors.length + ')');

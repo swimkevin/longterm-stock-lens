@@ -55,6 +55,13 @@ function runSuite(file) {
     problems.push('README split (' + split[1] + '+' + split[2] + '+' + split[3] + '+' + split[4] + ') disagrees with suites (' + smoke.okCount + '+' + edge.okCount + '+' + golden.okCount + '+' + properties.okCount + ')');
   }
   const arch = fs.readFileSync(path.join(ROOT, 'docs/ARCHITECTURE.md'), 'utf8');
+  const bullets = {};
+  for (const m of readme.matchAll(/^- \*\*(Smoke|Edge probes|Golden|Properties)\*\* \((\d+)\)/gm)) bullets[m[1]] = parseInt(m[2], 10);
+  const bulletWanted = { 'Smoke': smoke.okCount, 'Edge probes': edge.okCount, 'Golden': golden.okCount, 'Properties': properties.okCount };
+  for (const [label, runtime] of Object.entries(bulletWanted)) {
+    if (bullets[label] === undefined) problems.push('README per-suite list missing ' + label);
+    else if (bullets[label] !== runtime) problems.push('README per-suite list ' + label + ' says ' + bullets[label] + ', suites counted ' + runtime);
+  }
   const archCount = (file) => {
     const m = arch.match(new RegExp('`tests/' + file.replace(/\./g, '\\.') + '`[^\\n]*?\\((\\d+) assertions'));
     return m ? parseInt(m[1], 10) : null;

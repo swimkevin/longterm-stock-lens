@@ -470,6 +470,68 @@ async function main() {
   assert(marMeta21.includes('Check in on 2027-03-01'), 'queues boot: upcoming meta names the check-in date');
   assert(b21.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the queues boot');
 
+  // 22. Twenty-second boot: a successful unknown-schema migration shows NO
+  //     corrupt notice (the data survived), but a genuinely unreadable
+  //     store still does.
+  const b22 = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify({ schema: 99,
+    ideas: [{ id: 'e1', name: 'Kept', createdAt: '2026-10-01', reviewAt: '2027-01-01', updatedAt: '2026-10-01' }],
+    trends: [{ id: 't1', name: 'Trend Kept', createdAt: '2026-10-01', updatedAt: '2026-10-01', status: 'watching' }] })));
+  const d22 = b22.d;
+  const store22 = JSON.parse(b22.w.localStorage.getItem(KEY));
+  assert(store22.ideas.length === 1 && store22.ideas[0].name === 'Kept', 'migration boot: ideas survive the migration');
+  assert(store22.trends.length === 1 && store22.trends[0].name === 'Trend Kept', 'migration boot: trends survive the migration');
+  assert(d22.getElementById('corrupt-notice') === null, 'migration boot: no starting-fresh notice after a successful migration');
+  assert(b22.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the migration boot');
+  const b22b = await bootLater(w => w.localStorage.setItem(KEY, '{not json'));
+  assert(!!b22b.d.getElementById('corrupt-notice'), 'corrupt boot: an unreadable store still shows the starting-fresh notice');
+  assert(b22b.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the corrupt boot');
+
+  // 23. Twenty-third boot: under a storage quota failure, no save claim may
+  //     say the thing saved — thesis autosave, thesis Save, check-in Save,
+  //     and trend-lesson Save all stay honest.
+  const quotaSeed = { schema: 3,
+    ideas: [{ id: 'e-q', name: 'Quota Co', tickers: '', tags: [], status: 'open', createdAt: '2026-08-01', updatedAt: '2026-08-01', thesis: { belief: 'b', falsify: '' }, sealed: null, conviction: 3, reviewMonths: 3, reviewAt: '2026-11-01', reviewHistory: [], priceLog: [], notes: [] }],
+    trends: [{ id: 't-q', name: 'Quota Trend', createdAt: '2026-10-01', updatedAt: '2026-10-01', status: 'missed', lesson: '' }],
+    glossary: {}, quizProfile: null };
+  const b23 = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify(quotaSeed)));
+  const w23 = b23.w, d23 = b23.d;
+  const live23 = () => d23.getElementById('live-region').textContent;
+  d23.querySelector('.nav-btn[data-nav="ideas"]').click();
+  d23.querySelector('#ideas-list .idea-row .idea-main').click();
+  const belief23 = d23.querySelector('#idea-detail .thesis-belief');
+  assert(!!belief23, 'quota boot: thesis belief box present');
+  const origSetItem23 = w23.Storage.prototype.setItem;
+  w23.Storage.prototype.setItem = () => { throw new Error('quota'); };
+  belief23.value = 'Some words under quota';
+  belief23.dispatchEvent(new w23.Event('input', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 1200));
+  const status23 = d23.querySelector('#idea-detail .thesis-draft-status');
+  assert(!!d23.getElementById('save-failure-notice'), 'quota boot: autosave under quota shows the save-failure banner');
+  assert(status23 && !status23.classList.contains('hidden') && status23.textContent === 'Not saved — storage may be full',
+    'quota boot: autosave under quota says Not saved, never Draft saved (status: "' + (status23 ? status23.textContent : 'none') + '")');
+  const saveBtn23 = Array.from(d23.querySelectorAll('#idea-detail button')).find(b => b.textContent === 'Save' && b.dataset.action === 'thesis-save');
+  assert(!!saveBtn23, 'quota boot: thesis Save button present');
+  saveBtn23.click();
+  assert(!live23().includes('saved and locked in') && live23().includes('storage may be full'),
+    'quota boot: thesis Save under quota never claims locked-in (live: "' + live23() + '")');
+  d23.querySelector('.nav-btn[data-nav="reviews"]').click();
+  const card23 = d23.querySelector('#reviews-list .entry.due');
+  assert(!!card23, 'quota boot: due card renders for the check-in save');
+  card23.querySelector('.btn.primary').click();
+  const form23 = card23.querySelector('.review-form');
+  Array.from(form23.querySelectorAll('.chips')[1].querySelectorAll('.chip')).find(b => b.textContent === 'Still holds up').click();
+  Array.from(form23.querySelectorAll('button')).find(b => b.textContent === 'Save check-in').click();
+  assert(!live23().includes('Check-in saved') && live23().includes('storage may be full'),
+    'quota boot: check-in Save under quota never claims saved (live: "' + live23() + '")');
+  d23.querySelector('.nav-btn[data-nav="ideas"]').click();
+  const lessonBtn23 = Array.from(d23.querySelectorAll('#trends-missed button')).find(b => b.textContent === 'Save lesson');
+  assert(!!lessonBtn23, 'quota boot: trend lesson Save button present');
+  lessonBtn23.click();
+  assert(lessonBtn23.textContent === 'Not saved' && !live23().includes('Lesson saved'),
+    'quota boot: trend lesson Save under quota never claims Saved (button: "' + lessonBtn23.textContent + '")');
+  w23.Storage.prototype.setItem = origSetItem23;
+  assert(b23.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the quota boot');
+
   console.log('script errors during probe:');
   assert(errors.length === 0, 'no script errors (' + errors.length + ')');
   errors.forEach(e => console.error('    ' + e));
