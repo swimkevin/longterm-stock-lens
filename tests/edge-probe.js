@@ -532,6 +532,86 @@ async function main() {
   w23.Storage.prototype.setItem = origSetItem23;
   assert(b23.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the quota boot');
 
+  // 24. Twenty-fourth/twenty-fifth boots: the two unpinned lesson score lines —
+  //    "Completed — best" on a fresh boot with a stored best, and "Answered: X
+  //    of 3 correct" on a partial completion (grep-first, 2026-12-02).
+  const b24 = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: { 'P/E': { best: 3, attempts: 1 } }, quizProfile: null })));
+  const d24 = b24.d;
+  d24.querySelector('.nav-btn[data-nav="learn"]').click();
+  const pe24 = d24.querySelectorAll('#glossary .gloss')[0];
+  const score24 = pe24.querySelector('.lesson-score');
+  assert(score24 && score24.textContent === 'Completed — best: 3 / 3. Answer the questions to try again.',
+    'completed-lesson boot: fresh boot with a stored best shows the Completed line (got: "' + (score24 && score24.textContent) + '")');
+  pe24.querySelectorAll('.lesson-quiz .q')[0].querySelectorAll('.opt-btn')[0].click();
+  assert(score24.textContent === '1 of 3 answered · 1 correct · best: 3 / 3',
+    'completed-lesson boot: one fresh answer replaces the Completed line with the live count (got: "' + score24.textContent + '")');
+  assert(b24.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the completed-lesson boot');
+  const b24b = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: {}, quizProfile: null })));
+  const d24b = b24b.d, w24b = b24b.w;
+  d24b.querySelector('.nav-btn[data-nav="learn"]').click();
+  const pe24b = d24b.querySelectorAll('#glossary .gloss')[0];
+  const quiz24b = pe24b.querySelectorAll('.lesson-quiz .q');
+  // P/E correct answers are option indexes 0, 1, 1 — pick 0, 1, 0 for 2 correct.
+  quiz24b.forEach((q, qi) => q.querySelectorAll('.opt-btn')[[0, 1, 0][qi]].click());
+  const score24b = pe24b.querySelector('.lesson-score');
+  assert(score24b && score24b.textContent === 'Answered: 2 of 3 correct — best saved. Re-open to try again.',
+    'partial-lesson boot: 2/3 completion shows the Answered line (got: "' + (score24b && score24b.textContent) + '")');
+  const g24b = JSON.parse(w24b.localStorage.getItem(KEY)).glossary['P/E'];
+  assert(g24b && g24b.best === 2 && g24b.attempts === 1, 'partial-lesson boot: 2/3 persists best=2, attempts=1 (got ' + JSON.stringify(g24b) + ')');
+  assert(b24b.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the partial-lesson boot');
+
+  // 25. Twenty-sixth boot: discover "Add as idea" focuses the chased trend's
+  //    "Open idea: ..." button — the prefix branch of focusTrendButton.
+  const b25 = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify(discSeed)));
+  const d25 = b25.d, w25 = b25.w;
+  d25.querySelector('.nav-btn[data-nav="ideas"]').click();
+  Array.from(d25.querySelectorAll('button')).find(b => b.textContent === 'Find companies').click();
+  const box25 = d25.querySelector('.discover-box');
+  const name25 = box25.querySelector('input[aria-label^="Company name"]');
+  name25.value = 'RoboCo';
+  name25.dispatchEvent(new w25.Event('input', { bubbles: true }));
+  Array.from(box25.querySelectorAll('button')).find(b => b.textContent === 'Add as idea').click();
+  const ae25 = d25.activeElement;
+  assert(ae25 && ae25.tagName === 'BUTTON' && ae25.textContent.indexOf('Open idea') === 0,
+    'discover-focus boot: after Add as idea, focus lands on the "Open idea: ..." button (got: ' + (ae25 && ae25.tagName + ' "' + ae25.textContent + '"') + ')');
+  assert(JSON.parse(w25.localStorage.getItem(KEY)).ideas.find(i => i.name === 'RoboCo' && i.trendId === 't-robo'),
+    'discover-focus boot: the added idea is linked to its trend');
+  assert(b25.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the discover-focus boot');
+
+  // 26. Twenty-seventh boot: a typed-then-cleared discover draft must not
+  //    block the auto self-heal for the rest of the session (audit round 10).
+  const b26 = await bootLater(w => w.localStorage.setItem(KEY, JSON.stringify(discSeed)));
+  const d26 = b26.d, w26 = b26.w, L26 = b26.L;
+  w26.fetch = () => Promise.resolve({ ok: true, text: () => Promise.resolve('9.9.9') });
+  async function autoCheck26() {
+    L26.checkForUpdates(false);
+    await new Promise(r => setTimeout(r, 120));
+  }
+  d26.querySelector('.nav-btn[data-nav="ideas"]').click();
+  Array.from(d26.querySelectorAll('button')).find(b => b.textContent === 'Find companies').click();
+  const box26 = d26.querySelector('.discover-box');
+  const name26 = box26.querySelector('input[aria-label^="Company name"]');
+  name26.value = 'Acme';
+  name26.dispatchEvent(new w26.Event('input', { bubbles: true }));
+  name26.blur();
+  await autoCheck26();
+  assert(w26.sessionStorage.getItem('lrl-healed-9.9.9') === null, 'discover-dirty boot: a typed discover draft blocks the auto self-heal');
+  name26.value = '';
+  name26.dispatchEvent(new w26.Event('input', { bubbles: true }));
+  name26.blur();
+  w26.sessionStorage.removeItem('lrl-healed-9.9.9');
+  await autoCheck26();
+  assert(w26.sessionStorage.getItem('lrl-healed-9.9.9') === '1', 'discover-dirty boot: clearing the discover draft arms the self-heal again');
+  name26.value = 'Acme';
+  name26.dispatchEvent(new w26.Event('input', { bubbles: true }));
+  name26.value = '';
+  name26.dispatchEvent(new w26.Event('input', { bubbles: true }));
+  d26.querySelector('.nav-btn[data-nav="learn"]').click();
+  d26.querySelector('.nav-btn[data-nav="ideas"]').click();
+  const name26b = d26.querySelector('.discover-box input[aria-label^="Company name"]');
+  assert(name26b && name26b.value === '', 'discover-dirty boot: a cleared draft stays cleared across a re-render (got: "' + (name26b && name26b.value) + '")');
+  assert(b26.errs.filter(e => !e.includes('Not implemented')).length === 0, 'no script errors on the discover-dirty boot');
+
   console.log('script errors during probe:');
   assert(errors.length === 0, 'no script errors (' + errors.length + ')');
   errors.forEach(e => console.error('    ' + e));

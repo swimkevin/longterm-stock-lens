@@ -316,6 +316,11 @@ async function main() {
   assert(migEmpty.schema === 3 && migEmpty.ideas.length === 0, 'null raw -> blank v3 store');
   const migV2 = L.migrateStore({ schema: 1, ideas: [{ id: 'x', name: 'X' }] });
   assert(migV2.ideas.length === 1 && migV2.ideas[0].name === 'X', 'ideas-shape store adopted as-is');
+  let migJunk = null, migJunkThrew = false;
+  try { migJunk = L.migrateStore({ entries: [null, [], 'junk', 42, { name: 'Good', thesis: 'x', createdAt: '2026-01-05' }] }); }
+  catch (e) { migJunkThrew = true; }
+  assert(!migJunkThrew, 'v1 migration does not throw on a null/non-object entry');
+  assert(migJunk && migJunk.ideas.length === 1 && migJunk.ideas[0].name === 'Good', 'null/array/string/number v1 entries are skipped, the valid entry migrates');
   const thin = L.normalizeIdea({ id: 't', name: 'Thin' });
   assert(thin.thesis.belief === '' && thin.conviction == null,
     'normalizeIdea fills missing thesis/conviction');
@@ -397,6 +402,8 @@ async function main() {
   assert(L.WISDOM.every(q => q.text && q.who && q.source), 'every quote carries text, attribution, and a primary source');
   assert(L.WISDOM.every(q => !/warren buffett.{0,20}warren buffett/i.test(q.who)), 'no doubled attributions');
   assert(L.WISDOM.some(q => q.text.includes('level of 125')), 'temperament quote carries the verified 125 IQ figure (BusinessWeek, 5 June 1999)');
+  const w10 = L.WISDOM.find(q => q.text.includes('level of 125'));
+  assert(w10 && w10.source === 'BusinessWeek, 5 June 1999', 'temperament quote cites the exact BusinessWeek article date (Amy Stone, 5 June 1999)');
   const w1 = L.wisdomFor('2026-10-18');
   assert(L.wisdomFor('2026-10-18') === w1, 'wisdomFor is deterministic for a date');
   assert(L.wisdomFor('not-a-date') === L.WISDOM[0], 'wisdomFor falls back to the first quote on bad input');
@@ -663,6 +670,8 @@ async function main() {
   revInput2.dispatchEvent(new window.Event('change', { bubbles: true }));
   st = readStore();
   assert(st.ideas.find(i => i.name === 'Review Co').reviewAt === todayStr, 'review-by date saved to the store');
+  assert(document.activeElement === document.querySelector('#idea-detail input[type="date"]'),
+    'saving a new check-in date keeps keyboard focus on the date input');
   assert(!document.getElementById('reviews-badge').classList.contains('hidden') &&
     document.getElementById('reviews-badge').textContent === '1', 'Reviews badge appears when due today');
   assert(document.getElementById('reviews-badge').getAttribute('aria-label') === '1 check-in ready',

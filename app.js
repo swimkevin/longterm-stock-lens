@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '4.6.5';
+const APP_VERSION = '4.6.6';
 
 function updateReloadURL(pathname, v, hash) {
   return pathname + '?v=' + encodeURIComponent(v) + (hash || '');
@@ -134,7 +134,7 @@ const WISDOM = [
   { text: "What counts for most people in investing is not how much they know, but rather how realistically they define what they don't know.",
     who: 'Warren Buffett', source: 'Berkshire Hathaway letter, 1992' },
   { text: "Success in investing doesn't correlate with IQ once you're above the level of 125. Once you have ordinary intelligence, what you need is the temperament to control the urges that get other people into trouble in investing.",
-    who: 'Warren Buffett', source: 'BusinessWeek interview, 1999' },
+    who: 'Warren Buffett', source: 'BusinessWeek, 5 June 1999' },
 ];
 
 function wisdomFor(dateStr) {
@@ -814,7 +814,8 @@ function migrateStore(raw) {
   } else {
     return store;
   }
-  store.ideas = entries.map(e => {
+  const usableEntries = entries.filter(e => e && typeof e === 'object' && !Array.isArray(e));
+  store.ideas = usableEntries.map(e => {
     const t = /^\d{4}-\d{2}-\d{2}$/.test(e.createdAt || '') ? e.createdAt : todayISO();
     const oldScores = e.scores || {};
     const num = v => (typeof v === 'number' && v >= 1 && v <= 5) ? v : null;
@@ -1776,6 +1777,8 @@ function renderIdeaDetail(idea) {
     updateIdea(idea.id, i => { captureThesisDraft(i); return Object.assign(i, next); });
     renderIdeasHome();
     openIdea(idea.id);
+    const nd = document.querySelector('#idea-detail input[type="date"]');
+    if (nd) nd.focus();
   });
   revLab.appendChild(revDate);
   revRow.appendChild(revLab);
@@ -2640,7 +2643,9 @@ function buildDiscoverBox(trend) {
   tickIn.setAttribute('aria-label', 'Ticker, optional');
   if (discoverDraft && discoverDraft.trendId === trend.id) tickIn.value = discoverDraft.ticker;
   const saveDiscoverDraft = () => {
-    discoverDraft = { trendId: trend.id, name: nameIn.value, ticker: tickIn.value };
+    discoverDraft = (nameIn.value.trim() || tickIn.value.trim())
+      ? { trendId: trend.id, name: nameIn.value, ticker: tickIn.value }
+      : null;
   };
   nameIn.addEventListener('input', saveDiscoverDraft);
   tickIn.addEventListener('input', saveDiscoverDraft);
