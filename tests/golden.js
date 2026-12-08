@@ -157,6 +157,41 @@ async function main() {
   assert(document.querySelector('#app-version').textContent === 'v' + pkgVer,
     'footer version matches package.json (v' + pkgVer + ')');
 
+  console.log('golden: audit round 11 — junk loads, sealed dates, object fields, detail drafts');
+  const goldenIdea = readStore().ideas.find(i => i.name === 'Golden Co');
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [null, 5, goldenIdea], trends: [null], glossary: {}, quizProfile: null }));
+  const junkLoaded = L.loadStore();
+  assert(junkLoaded.ideas.length === 1 && junkLoaded.ideas[0].name === 'Golden Co', 'audit 11: non-object idea entries are skipped, not phantoms');
+  assert(junkLoaded.trends.length === 0, 'audit 11: non-object trend entries are skipped');
+  const badSeal = L.normalizeIdea({ name: 'Seal Co', sealed: { belief: 'I believe X', falsify: 'Y', date: 'not-a-date' } });
+  assert(badSeal.sealed && badSeal.sealed.belief === 'I believe X', 'audit 11: sealed record with a bad date keeps its belief');
+  const objIdea = L.normalizeIdea({ name: { evil: 1 }, reviewHistory: [{ date: '2026-11-01', outcome: 'intact', reasonMatch: 'yes', note: { evil: 3 } }], thesis: 'a plain string thesis' });
+  assert(objIdea.name === 'Untitled idea' && objIdea.reviewHistory[0].note === '' && objIdea.thesis.belief === 'a plain string thesis',
+    'audit 11: object name/note default, string thesis kept as belief');
+  assert(!L.journalToMarkdown([{ name: 'M', createdAt: '2026-10-09', reviewAt: '2027-01-09', assumptions: [{ text: { evil: 5 } }] }], '2026-12-08', []).includes('[object Object]'),
+    'audit 11: markdown export never prints [object Object]');
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [
+    { id: 'ga', name: 'AlphaCo', createdAt: '2026-10-09', reviewAt: '2027-01-09', reviewMonths: 3 },
+    { id: 'gb', name: 'BetaCo', createdAt: '2026-10-09', reviewAt: '2027-01-09', reviewMonths: 3 },
+  ], trends: [], glossary: {}, quizProfile: null }));
+  L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  const openGoldenRow = name => Array.from(document.querySelectorAll('#ideas-list .idea-row')).find(r => r.textContent.includes(name)).querySelector('.idea-main').click();
+  openGoldenRow('AlphaCo');
+  document.querySelector('#idea-detail [data-action="checkin-now"]').click();
+  document.querySelector('#idea-detail .detail-review-wrap textarea').value = 'ALPHA-DRAFT-NOTE';
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  openGoldenRow('BetaCo');
+  document.querySelector('#idea-detail [data-action="checkin-now"]').click();
+  document.querySelector('#idea-detail .detail-review-wrap textarea').value = 'BETA-DRAFT-NOTE';
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  openGoldenRow('AlphaCo');
+  const gAlphaForm = document.querySelector('#idea-detail .detail-review-wrap .review-form');
+  assert(!!gAlphaForm && gAlphaForm.querySelector('textarea').value === 'ALPHA-DRAFT-NOTE',
+    'audit 11: first detail draft survives opening a second detail');
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [goldenIdea], trends: [], glossary: {}, quizProfile: null }));
+  L.reloadJournal();
+
   console.log('golden: delete-my-data');
   const delBtn = document.getElementById('delete-data');
   delBtn.click();

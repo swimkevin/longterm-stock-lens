@@ -365,14 +365,21 @@ async function main() {
   const emptyMade = L.trendToIdea(L.makeTrend('Nameless wave', '', '2026-10-09'));
   assert(emptyMade.idea.thesis.belief === '', 'empty why -> empty thesis belief, no crash');
   const v2store = { schema: 2, ideas: [{ id: 'e1', name: 'Kept' }],
-    glossary: { 'P/E': { best: 3 } }, quizProfile: { bandLabel: 'X' } };
+    glossary: { 'P/E': { best: 3 } }, quizProfile: { bandLabel: 'Balanced', index: 87, conv: 13, date: '2026-09-01' } };
   const v3 = L.migrateV2ToV3(v2store);
   assert(v3.schema === 3 && Array.isArray(v3.trends) && v3.trends.length === 0,
     'v2->v3 adds empty trends, schema 3');
   assert(v3.ideas.length === 1 && v3.ideas[0].name === 'Kept' && v3.ideas[0].trendId === null,
     'v2->v3 preserves ideas (trendId defaulted)');
-  assert(v3.glossary['P/E'].best === 3 && v3.quizProfile.bandLabel === 'X',
-    'v2->v3 preserves glossary + profile');
+  assert(v3.glossary['P/E'].best === 3 && v3.quizProfile.bandLabel === 'Balanced',
+    'v2->v3 preserves glossary + a usable profile');
+  const v3badBand = L.migrateV2ToV3({ schema: 2, ideas: [], trends: [], glossary: {}, quizProfile: { bandLabel: 'X' } });
+  assert(v3badBand.quizProfile === null, 'v2->v3 drops a profile with an unknown band and no usable numbers or answers (v4.6.7 audit round 11)');
+  const v3garbage = L.migrateV2ToV3({ schema: 2, ideas: [], trends: [], glossary: {}, quizProfile: 'garbage-string' });
+  assert(v3garbage.quizProfile === null, 'v2->v3 drops a non-object quizProfile instead of fabricating a band (v4.6.7 audit round 11)');
+  const v3junk = L.migrateV2ToV3({ schema: 2, ideas: [null, 5, { id: 'e1', name: 'Kept' }], trends: [null, { id: 't1', name: 'T1', status: 'watching' }], glossary: {}, quizProfile: null });
+  assert(v3junk.ideas.length === 1 && v3junk.ideas[0].name === 'Kept' && v3junk.trends.length === 1 && v3junk.trends[0].name === 'T1',
+    'v2->v3 skips non-object idea/trend entries instead of fabricating phantoms (v4.6.7 audit round 11)');
   const mdTrends = L.journalToMarkdown([], '2026-10-04', [tr0, missedT]);
   assert(mdTrends.includes('## Trend: AI coding agents (Watching)'), 'markdown exports watching trend w/ status label');
   assert(mdTrends.includes('## Trend: AI coding agents (Missed)'), 'markdown exports missed trend');
@@ -1049,11 +1056,14 @@ async function main() {
   const manyIdeas = Array.from({ length: 1001 }, (_, i) => ({ name: 'Bulk ' + i }));
   const capped = L.importIdeasFromJSON(JSON.stringify(manyIdeas));
   assert(!capped.error && capped.ideas.length === 1000 && capped.skipped.ideas === 1, 'import caps at 1000 ideas and reports the skipped count');
+  const impSkipped = L.importIdeasFromJSON(JSON.stringify([{ name: 'X', reviewHistory: { a: 1 }, priceLog: 'nope', createdAt: 12345 }]));
+  assert(!impSkipped.error && impSkipped.skipped.reviews === 1 && impSkipped.skipped.prices === 1 && impSkipped.skipped.dates === 1,
+    'import counts a dropped non-array check-in list, price list, and non-string date in the skipped report (v4.6.7 audit round 11)');
   const exactIdeas = Array.from({ length: 1000 }, (_, i) => ({ name: 'Exact ' + i }));
   const exact = L.importIdeasFromJSON(JSON.stringify(exactIdeas));
   assert(!exact.error && exact.ideas.length === 1000 && exact.skipped.ideas === 0, 'exactly 1000 ideas import with nothing skipped');
   window.confirm = () => true;
-  const badSealFile = new window.File([JSON.stringify([{ name: 'Bad Seal', sealed: { belief: 'b', falsify: 'f', date: 'not-a-date' } }])], 'backup.json', { type: 'application/json' });
+  const badSealFile = new window.File([JSON.stringify([{ name: 'Bad Seal', sealed: { belief: '', falsify: 'f', date: 'not-a-date' } }])], 'backup.json', { type: 'application/json' });
   L.importJSONBackup(badSealFile);
   await new Promise(r => setTimeout(r, 500));
   const importBtnText = document.querySelector('#import-json').textContent;
@@ -1609,7 +1619,12 @@ async function main() {
 
   console.log('import hardens malformed sealed records:');
   assert(!L.normalizeIdea({ name: 'Bad Seal', sealed: {} }).sealed, 'sealed without date/belief is dropped');
-  assert(!L.normalizeIdea({ name: 'No Date', sealed: { belief: 'words' } }).sealed, 'sealed without a date is dropped');
+  const noDateSeal = L.normalizeIdea({ name: 'No Date', sealed: { belief: 'words' } });
+  assert(noDateSeal.sealed && noDateSeal.sealed.belief === 'words' && noDateSeal.sealed.date === noDateSeal.createdAt,
+    'sealed with a belief but no date is kept, date defaults to createdAt (v4.6.7 audit round 11)');
+  const badDateSeal = L.normalizeIdea({ name: 'Bad Date', sealed: { belief: 'words', falsify: 'x', date: 'not-a-date' } });
+  assert(badDateSeal.sealed && badDateSeal.sealed.belief === 'words' && badDateSeal.sealed.date === badDateSeal.createdAt,
+    'sealed with an unusable date is kept, date defaults to createdAt (v4.6.7 audit round 11)');
   const goodSeal = L.normalizeIdea({ name: 'Good', sealed: { belief: 'words', falsify: 'x', date: '2026-10-01' } });
   assert(goodSeal.sealed && goodSeal.sealed.belief === 'words', 'well-formed sealed records survive');
 
@@ -1671,7 +1686,7 @@ async function main() {
   assert(L.isPlausibleLocalDate(febIdea.reviewAt), 'impossible review-by date is recomputed, not kept (got ' + febIdea.reviewAt + ')');
   assert(febIdea.reviewHistory.length === 1 && febIdea.reviewHistory[0].date === '2026-10-09', 'impossible check-in history date is dropped');
   assert(febIdea.priceLog.length === 1 && febIdea.priceLog[0].date === '2026-10-01', 'impossible price-log date falls back to the created date');
-  assert(!febIdea.sealed, 'sealed record with an impossible date is dropped');
+  assert(febIdea.sealed && febIdea.sealed.belief === 'words' && febIdea.sealed.date === '2026-10-01', 'sealed record with an impossible date is kept, date falls back to the created date (v4.6.7 audit round 11)');
   assert(!L.normalizeIdea({ name: 'Empty Seal', sealed: { belief: '   ', date: '2026-10-01' } }).sealed, 'sealed record with empty words is dropped');
   assert(L.normalizeTrend({ name: 'T', createdAt: '2026-02-30' }).createdAt !== '2026-02-30', 'impossible trend date is recomputed');
   const resolvedBase = L.normalizeIdea({ name: 'Done Co', status: 'resolved', reviewAt: '2026-12-01', reviewMonths: 3, createdAt: '2026-10-01' });
@@ -1842,7 +1857,18 @@ async function main() {
   const loadedDup = L.loadStore();
   assert(loadedDup.ideas.length === 2 && loadedDup.ideas[0].id !== loadedDup.ideas[1].id, 'loadStore dedupes duplicate idea ids instead of keeping both');
   assert(loadedDup.quizProfile === null, 'garbage quizProfile is dropped on load instead of booting to a broken result');
+  const junkRaw = JSON.stringify({ schema: 3, ideas: [null, 5, 'x', { id: 'e-real', name: 'Real', createdAt: '2026-10-09', reviewAt: '2027-01-09', reviewMonths: 3 }], trends: [null, { id: 't1', name: 'T1', status: 'watching', createdAt: '2026-10-09', updatedAt: '2026-10-09' }], glossary: {}, quizProfile: null });
+  window.localStorage.setItem(KEY, junkRaw);
+  const loadedJunk = L.loadStore();
+  assert(loadedJunk.ideas.length === 1 && loadedJunk.ideas[0].name === 'Real', 'schema-3 load skips non-object idea entries instead of fabricating phantom ideas (v4.6.7 audit round 11)');
+  assert(loadedJunk.trends.length === 1 && loadedJunk.trends[0].name === 'T1', 'schema-3 load skips non-object trend entries (v4.6.7 audit round 11)');
+  assert(window.localStorage.getItem(KEY + '-corrupt-backup') === junkRaw, 'dropped junk entries stash the raw store as a corrupt backup (v4.6.7 audit round 11)');
+  window.localStorage.removeItem(KEY + '-corrupt-backup');
   L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  assert(document.querySelectorAll('#ideas-list .idea-row').length === 1, 'no phantom idea rows render after a junk-entry load (v4.6.7 audit round 11)');
+  L.reloadJournal();
+  window.localStorage.removeItem(KEY + '-corrupt-backup');
   document.querySelector('.nav-btn[data-nav="profile"]').click();
   assert(document.getElementById('quiz-result').classList.contains('hidden'), 'dropped quizProfile shows no result on Profile');
   window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [], glossary: {},
@@ -2083,9 +2109,11 @@ async function main() {
   assert(!hostileRes.error && hostileRes.ideas.length === 1 && hostileRes.ideas[0].reviewHistory.length === 1,
     'hostile import keeps the one valid check-in');
   const hostileSk = hostileRes.skipped || {};
-  assert(hostileSk.reviews === 2 && hostileSk.sealed === 1 && hostileSk.dates === 1 &&
+  assert(hostileSk.reviews === 2 && hostileSk.sealed === 0 && hostileSk.dates === 1 &&
     hostileSk.lists === 1 && hostileSk.prices === 1,
     'hostile import reports what it dropped (got ' + JSON.stringify(hostileRes.skipped) + ')');
+  assert(hostileRes.ideas[0].sealed && hostileRes.ideas[0].sealed.belief === 'locked',
+    'hostile import keeps a sealed record with a bad date instead of dropping it (v4.6.7 audit round 11)');
   assert(L.importIdeasFromJSON('[]').error === 'empty', 'import of an empty list is refused, not a silent wipe');
   assert(L.importIdeasFromJSON('{"ideas":[]}').error === 'empty', 'import of an empty wrapped list is refused too');
   const bigFile = new window.File(['x'.repeat(L.MAX_IMPORT_BYTES + 1)], 'big.json', { type: 'application/json' });
@@ -2132,6 +2160,29 @@ async function main() {
     'loaded trends are capped too');
   assert(L.normalizeIdea({ name: 'Obj Co', sealed: { date: '2026-01-01', belief: 'b', falsify: { evil: 1 } } }).sealed.falsify === '',
     'non-string sealed falsify is emptied, never rendered as [object Object]');
+  // v4.6.7: the three remaining UTF-16 .slice caps (check-in note, loaded
+  // review-history note, loaded price-log note) split an emoji straddling the
+  // cut into a lone surrogate — the same class v4.5.6 fixed for import caps.
+  // capStr slices on code points, so the emoji survives intact.
+  const loneSurrogate = s => [...s].some(ch => ch.length === 1 && ch.charCodeAt(0) >= 0xD800 && ch.charCodeAt(0) <= 0xDFFF);
+  const arEmoji = L.applyReview(L.makeIdea('E', '', '2026-10-09'), { outcome: 'intact', reasonMatch: 'yes', note: 'a'.repeat(999) + '📈' + 'b'.repeat(10), nextMonths: '3' }, '2026-10-09');
+  assert(arEmoji.reviewHistory[0].note.endsWith('📈') && !loneSurrogate(arEmoji.reviewHistory[0].note),
+    'check-in note cap keeps an emoji straddling the 1000-char cut intact');
+  const normHistEmoji = L.normalizeIdea({ name: 'H', reviewHistory: [{ date: '2026-11-01', outcome: 'intact', reasonMatch: 'yes', note: 'a'.repeat(999) + '📈' + 'b'.repeat(10) }] });
+  assert(normHistEmoji.reviewHistory[0].note.endsWith('📈') && !loneSurrogate(normHistEmoji.reviewHistory[0].note),
+    'loaded check-in note cap keeps an emoji straddling the 1000-char cut intact');
+  const normLogEmoji = L.normalizeIdea({ name: 'L', priceLog: [{ date: '2026-11-01', price: 42, note: 'a'.repeat(79) + '📈' + 'b'.repeat(10) }] });
+  assert(normLogEmoji.priceLog[0].note.endsWith('📈') && !loneSurrogate(normLogEmoji.priceLog[0].note),
+    'loaded price-log note cap keeps an emoji straddling the 80-char cut intact');
+  // v4.6.7 audit round 11: non-string user fields stringified to "[object Object]".
+  const objNorm = L.normalizeIdea({ name: { evil: 1 }, tickers: { evil: 2 }, reviewHistory: [{ date: '2026-11-01', outcome: 'intact', reasonMatch: 'yes', note: { evil: 3 } }], priceLog: [{ date: '2026-11-01', price: 42, note: { evil: 4 } }], thesis: 'a plain string thesis' });
+  assert(objNorm.name === 'Untitled idea', 'object name defaults instead of rendering [object Object]');
+  assert(objNorm.tickers === '', 'object tickers default to empty instead of rendering [object Object]');
+  assert(objNorm.reviewHistory[0].note === '', 'object check-in note defaults to empty');
+  assert(objNorm.priceLog[0].note === '', 'object price-log note defaults to empty');
+  assert(objNorm.thesis.belief === 'a plain string thesis', 'a string thesis is kept as the belief instead of being spread into char indices');
+  const objMd = L.journalToMarkdown([{ name: 'M', createdAt: '2026-10-09', reviewAt: '2027-01-09', assumptions: [{ text: { evil: 5 } }], notes: [{ text: { evil: 6 } }] }], '2026-12-08', []);
+  assert(!objMd.includes('[object Object]'), 'markdown export never prints [object Object] for object assumption/note text');
 
   window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [], trends: [
     { id: 't1', name: 'Trend A', why: '', status: 'watching', lesson: '', ideaId: null, createdAt: '2026-11-01', updatedAt: '2026-11-01' },
@@ -2176,6 +2227,28 @@ async function main() {
   priceIn5.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert(readStore().ideas.find(i => i.name === 'FocusCo').reviewHistory.length === 1,
     'Enter in the check-in price field saves the check-in');
+
+  window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [seedIdea('AlphaCo'), seedIdea('BetaCo')], trends: [], glossary: {}, quizProfile: null }));
+  L.reloadJournal();
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  const openRow = name => Array.from(document.querySelectorAll('#ideas-list .idea-row')).find(r => r.textContent.includes(name)).querySelector('.idea-main').click();
+  openRow('AlphaCo');
+  document.querySelector('#idea-detail [data-action="checkin-now"]').click();
+  document.querySelector('#idea-detail .detail-review-wrap textarea').value = 'ALPHA-DRAFT-NOTE';
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  openRow('BetaCo');
+  document.querySelector('#idea-detail [data-action="checkin-now"]').click();
+  document.querySelector('#idea-detail .detail-review-wrap textarea').value = 'BETA-DRAFT-NOTE';
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  openRow('AlphaCo');
+  const alphaForm = document.querySelector('#idea-detail .detail-review-wrap .review-form');
+  assert(!!alphaForm && alphaForm.querySelector('textarea').value === 'ALPHA-DRAFT-NOTE',
+    'detail check-in drafts survive opening a second idea detail (per-idea draft map, v4.6.7 audit round 11)');
+  document.querySelector('.nav-btn[data-nav="ideas"]').click();
+  openRow('BetaCo');
+  const betaForm = document.querySelector('#idea-detail .detail-review-wrap .review-form');
+  assert(!!betaForm && betaForm.querySelector('textarea').value === 'BETA-DRAFT-NOTE',
+    'the second detail draft survives the return trip too (v4.6.7 audit round 11)');
 
   window.localStorage.setItem(KEY, JSON.stringify({ schema: 3, ideas: [seedIdea('ConvCo')], trends: [], glossary: {}, quizProfile: null }));
   L.reloadJournal();

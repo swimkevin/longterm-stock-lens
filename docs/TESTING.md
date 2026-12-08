@@ -2,9 +2,9 @@
 
 ## What the suite is
 
-Four files, run by `npm test` via `tests/run.js`: `tests/smoke.js` (740 assertions),
-`tests/edge-probe.js` (125 assertions), `tests/golden.js` (24 assertions), and
-`tests/properties.js` (13 assertions) — **902 assertions**, all
+Four files, run by `npm test` via `tests/run.js`: `tests/smoke.js` (761 assertions),
+`tests/edge-probe.js` (125 assertions), `tests/golden.js` (30 assertions), and
+`tests/properties.js` (13 assertions) — **929 assertions**, all
 passing. Counts are runtime assertion executions: every `assert()` call
 that runs prints one `  ok` line, and looped assertions count each
 execution, so the number tracks executed checks, not distinct

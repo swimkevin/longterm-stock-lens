@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '4.6.6';
+const APP_VERSION = '4.6.7';
 
 function updateReloadURL(pathname, v, hash) {
   return pathname + '?v=' + encodeURIComponent(v) + (hash || '');
@@ -577,7 +577,7 @@ function applyReview(idea, review, today) {
     reasonMatch,
     conviction: convictionOf(idea),
     priceNow: (typeof review.priceNow === 'number' && isFinite(review.priceNow) && review.priceNow > 0) ? review.priceNow : null,
-    note: (review.note || '').slice(0, 1000),
+    note: capStr(review.note || '', 1000),
   };
   const next = Object.assign({}, idea, {
     reviewHistory: (idea.reviewHistory || []).concat([entry]),
@@ -752,7 +752,7 @@ function journalToMarkdown(ideas, stamp, trends) {
       lines.push('Key assumptions:');
       e.assumptions.forEach(a => {
         if (typeof a === 'string') lines.push('  - ' + oneLine(a));
-        else if (a && typeof a === 'object') lines.push('  - ' + oneLine(a.text || '') + (typeof a.confidence === 'number' ? ' (' + a.confidence + '% confident)' : ''));
+        else if (a && typeof a === 'object') lines.push('  - ' + oneLine(typeof a.text === 'string' ? a.text : '') + (typeof a.confidence === 'number' ? ' (' + a.confidence + '% confident)' : ''));
         else lines.push('  - ' + oneLine(String(a)));
       });
       lines.push('');
@@ -766,7 +766,7 @@ function journalToMarkdown(ideas, stamp, trends) {
       lines.push('Notes:');
       e.notes.forEach(n => {
         if (typeof n === 'string') lines.push('  - ' + oneLine(n));
-        else if (n && typeof n === 'object') lines.push('  - ' + (n.date ? n.date + ': ' : '') + oneLine(n.text || ''));
+        else if (n && typeof n === 'object') lines.push('  - ' + (n.date ? n.date + ': ' : '') + oneLine(typeof n.text === 'string' ? n.text : ''));
         else lines.push('  - ' + oneLine(String(n)));
       });
       lines.push('');
@@ -788,12 +788,31 @@ function journalToMarkdown(ideas, stamp, trends) {
 const STORE_KEY = 'longterm-stock-lens-v1';
 const SCHEMA_VERSION = 3;
 
+function cleanQuizProfile(qp) {
+  if (qp === null || qp === undefined) return qp;
+  const knownBand = qp && typeof qp === 'object' && !Array.isArray(qp) && BANDS.some(b => b.label === qp.bandLabel);
+  const usableNums = qp && typeof qp === 'object' && typeof qp.index === 'number' && isFinite(qp.index) && qp.index >= 0 && qp.index <= 100 &&
+    typeof qp.conv === 'number' && isFinite(qp.conv) && qp.conv >= 0 && qp.conv <= 100;
+  const usableAnswers = qp && typeof qp === 'object' && Array.isArray(qp.answers) && qp.answers.length === QUIZ.length &&
+    qp.answers.some((a, qi) => typeof a === 'number' && Number.isInteger(a) && a >= 0 && a < QUIZ[qi].options.length);
+  if (Array.isArray(qp.answers) && qp.answers.length === QUIZ.length && !usableAnswers) qp.answers = null;
+  if (!knownBand && !usableNums && !usableAnswers) return null;
+  return qp;
+}
+
+function objectEntries(list) {
+  return (Array.isArray(list) ? list : []).filter(e => e && typeof e === 'object' && !Array.isArray(e));
+}
+
 function migrateV2ToV3(parsed) {
   const upgraded = blankStore();
-  upgraded.ideas = (parsed.ideas || []).map(normalizeIdea);
-  upgraded.trends = resetOrphanedTrends(dedupeTrendIds((parsed.trends || []).map(normalizeTrend)), upgraded.ideas);
+  const cleanIdeas = objectEntries(parsed.ideas);
+  const cleanTrends = objectEntries(parsed.trends);
+  if (cleanIdeas.length !== (parsed.ideas || []).length || cleanTrends.length !== (parsed.trends || []).length) loadDiscardedData = true;
+  upgraded.ideas = cleanIdeas.map(normalizeIdea);
+  upgraded.trends = resetOrphanedTrends(dedupeTrendIds(cleanTrends.map(normalizeTrend)), upgraded.ideas);
   upgraded.glossary = (parsed.glossary && typeof parsed.glossary === 'object' && !Array.isArray(parsed.glossary)) ? parsed.glossary : {};
-  upgraded.quizProfile = parsed.quizProfile || null;
+  upgraded.quizProfile = cleanQuizProfile(parsed.quizProfile) || null;
   return upgraded;
 }
 
@@ -865,19 +884,20 @@ function normalizeIdea(rawIdea) {
   }, rawIdea || {});
   if (typeof idea.id === 'number') idea.id = String(idea.id);
   if (typeof idea.id !== 'string' || !idea.id) idea.id = newId('e');
-  if (idea.name != null && typeof idea.name !== 'string') idea.name = String(idea.name);
+  if (idea.name != null && typeof idea.name !== 'string') idea.name = typeof idea.name === 'object' ? '' : String(idea.name);
   if (!idea.name || !idea.name.trim()) idea.name = 'Untitled idea';
   idea.name = capStr(idea.name, 80);
-  if (idea.tickers != null && typeof idea.tickers !== 'string') idea.tickers = String(idea.tickers);
+  if (idea.tickers != null && typeof idea.tickers !== 'string') idea.tickers = typeof idea.tickers === 'object' ? '' : String(idea.tickers);
   if (typeof idea.tickers === 'string') idea.tickers = capStr(idea.tickers, 60);
   if (!['open', 'resolved'].includes(idea.status)) idea.status = 'open';
   if (!REVIEW_INTERVALS.includes(idea.reviewMonths)) idea.reviewMonths = DEFAULT_REVIEW_MONTHS;
-  idea.thesis = Object.assign({ belief: '', falsify: '' }, idea.thesis);
+  if (typeof idea.thesis === 'string') idea.thesis = { belief: idea.thesis, falsify: '' };
+  else idea.thesis = Object.assign({ belief: '', falsify: '' }, idea.thesis);
   if (typeof idea.thesis.belief !== 'string') idea.thesis.belief = '';
   if (typeof idea.thesis.falsify !== 'string') idea.thesis.falsify = '';
   idea.thesis.belief = capStr(idea.thesis.belief, 2000);
   idea.thesis.falsify = capStr(idea.thesis.falsify, 500);
-  if (idea.sealed && (typeof idea.sealed.belief !== 'string' || !idea.sealed.belief.trim() || !isPlausibleLocalDate(idea.sealed.date || ''))) delete idea.sealed;
+  if (idea.sealed && (typeof idea.sealed.belief !== 'string' || !idea.sealed.belief.trim())) delete idea.sealed;
   if (idea.sealed && typeof idea.sealed.falsify !== 'string') idea.sealed.falsify = '';
   if (idea.sealed) {
     idea.sealed.belief = capStr(idea.sealed.belief, 2000);
@@ -904,9 +924,10 @@ function normalizeIdea(rawIdea) {
       reasonMatch: ['yes', 'no', 'na'].includes(r.reasonMatch) ? r.reasonMatch : 'na',
       conviction: (typeof r.conviction === 'number' && r.conviction >= 1 && r.conviction <= 5) ? Math.round(r.conviction) : null,
       priceNow: (typeof r.priceNow === 'number' && isFinite(r.priceNow) && r.priceNow > 0) ? r.priceNow : null,
-      note: String(r.note || '').slice(0, 1000),
+      note: capStr(r.note != null && typeof r.note === 'object' ? '' : (r.note || ''), 1000),
     }));
   if (!isPlausibleLocalDate(idea.createdAt || '')) idea.createdAt = todayISO();
+  if (idea.sealed && !isPlausibleLocalDate(idea.sealed.date || '')) idea.sealed.date = idea.createdAt;
   if (!isPlausibleLocalDate(idea.reviewAt || '')) idea.reviewAt = reviewAtOf(idea);
   if (!isPlausibleLocalDate(idea.updatedAt || '')) idea.updatedAt = idea.createdAt;
   if (!Array.isArray(idea.priceLog)) idea.priceLog = [];
@@ -915,7 +936,7 @@ function normalizeIdea(rawIdea) {
     .map(p => ({
       date: isPlausibleLocalDate(p.date || '') ? p.date : idea.createdAt,
       price: +p.price,
-      note: String(p.note || '').slice(0, 80),
+      note: capStr(p.note != null && typeof p.note === 'object' ? '' : (p.note || ''), 80),
     }));
   let spottedSeen = false;
   idea.priceLog = idea.priceLog.filter(p => {
@@ -936,7 +957,13 @@ function loadStore() {
     if (!raw) return blankStore();
     const parsed = JSON.parse(raw);
     if (parsed && parsed.schema === SCHEMA_VERSION && Array.isArray(parsed.ideas)) {
-      parsed.ideas = parsed.ideas.map(normalizeIdea);
+      const cleanIdeas = objectEntries(parsed.ideas);
+      const cleanTrends = Array.isArray(parsed.trends) ? objectEntries(parsed.trends) : null;
+      if (cleanIdeas.length !== parsed.ideas.length || (cleanTrends !== null && cleanTrends.length !== parsed.trends.length)) {
+        try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {}
+        loadDiscardedData = true;
+      }
+      parsed.ideas = cleanIdeas.map(normalizeIdea);
       const seenIdeaIds = new Set();
       parsed.ideas = parsed.ideas.map(idea => {
         while (seenIdeaIds.has(idea.id)) idea.id = newId('e');
@@ -948,20 +975,11 @@ function loadStore() {
         loadDiscardedData = true;
         parsed.trends = [];
       } else {
-        parsed.trends = dedupeTrendIds(Array.isArray(parsed.trends) ? parsed.trends.map(normalizeTrend) : []);
+        parsed.trends = dedupeTrendIds((cleanTrends || []).map(normalizeTrend));
       }
       parsed.trends = resetOrphanedTrends(parsed.trends, parsed.ideas);
       parsed.glossary = (parsed.glossary && typeof parsed.glossary === 'object' && !Array.isArray(parsed.glossary)) ? parsed.glossary : {};
-      const qp = parsed.quizProfile;
-      if (qp !== null && qp !== undefined) {
-        const knownBand = qp && typeof qp === 'object' && !Array.isArray(qp) && BANDS.some(b => b.label === qp.bandLabel);
-        const usableNums = qp && typeof qp === 'object' && typeof qp.index === 'number' && isFinite(qp.index) && qp.index >= 0 && qp.index <= 100 &&
-          typeof qp.conv === 'number' && isFinite(qp.conv) && qp.conv >= 0 && qp.conv <= 100;
-        const usableAnswers = qp && typeof qp === 'object' && Array.isArray(qp.answers) && qp.answers.length === QUIZ.length &&
-          qp.answers.some((a, qi) => typeof a === 'number' && Number.isInteger(a) && a >= 0 && a < QUIZ[qi].options.length);
-        if (Array.isArray(qp.answers) && qp.answers.length === QUIZ.length && !usableAnswers) qp.answers = null;
-        if (!knownBand && !usableNums && !usableAnswers) parsed.quizProfile = null;
-      }
+      parsed.quizProfile = cleanQuizProfile(parsed.quizProfile);
       return parsed;
     }
     if (parsed && parsed.schema === SCHEMA_VERSION && !Array.isArray(parsed.ideas)) {
@@ -976,6 +994,7 @@ function loadStore() {
     }
     if (parsed && parsed.schema === 2 && Array.isArray(parsed.ideas)) {
       const upgraded = migrateV2ToV3(parsed);
+      if (loadDiscardedData) { try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {} }
       saveStore(upgraded);
       return upgraded;
     }
@@ -986,7 +1005,12 @@ function loadStore() {
     if (Array.isArray(parsed)) {
       const loaded = blankStore();
       const seen = new Set();
-      loaded.ideas = parsed.map(normalizeIdea).map(idea => {
+      const clean = objectEntries(parsed);
+      if (clean.length !== parsed.length) {
+        try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (e2) {}
+        loadDiscardedData = true;
+      }
+      loaded.ideas = clean.map(normalizeIdea).map(idea => {
         while (seen.has(idea.id)) idea.id = newId('e');
         seen.add(idea.id);
         return idea;
@@ -1496,7 +1520,7 @@ function sectionShell(title, hint) {
   return sec;
 }
 
-let pendingDetailReview = null;
+let pendingDetailReviews = {};
 let pendingReviewsForms = {};
 let skipReviewsFormFor = null;
 let skipDetailReviewRestore = false;
@@ -1507,7 +1531,7 @@ function renderIdeaDetail(idea) {
   const prevId = box.dataset.ideaId;
   if (!skipDetailReviewRestore && prevId) {
     const form = box.querySelector('.detail-review-wrap .review-form');
-    if (form) pendingDetailReview = Object.assign({ ideaId: prevId }, captureReviewFormState(form));
+    if (form) pendingDetailReviews[prevId] = captureReviewFormState(form);
     if (box.querySelector('.thesis-belief, .thesis-falsify, .thesis-price')) {
       updateIdea(prevId, i => captureThesisDraft(i));
     }
@@ -1852,9 +1876,9 @@ function renderIdeaDetail(idea) {
     renderIdeasHome();
   });
   box.appendChild(del);
-  if (pendingDetailReview && pendingDetailReview.ideaId === idea.id) {
-    const saved = pendingDetailReview;
-    pendingDetailReview = null;
+  if (pendingDetailReviews[idea.id]) {
+    const saved = pendingDetailReviews[idea.id];
+    delete pendingDetailReviews[idea.id];
     const nowBtn = box.querySelector('[data-action="checkin-now"]');
     if (nowBtn) {
       nowBtn.click();
@@ -2987,13 +3011,14 @@ function importIdeasFromJSON(text) {
     const n = ideas[i];
     if (Array.isArray(raw.reviewHistory) && n.reviewHistory.length < raw.reviewHistory.length) {
       skipped.reviews += raw.reviewHistory.length - n.reviewHistory.length;
-    }
-    if (raw.sealed && typeof raw.sealed === 'object' && raw.sealed.belief && !n.sealed) skipped.sealed++;
+    } else if (('reviewHistory' in raw) && !Array.isArray(raw.reviewHistory)) skipped.reviews++;
+    if (raw.sealed && typeof raw.sealed === 'object' && (raw.sealed.belief || raw.sealed.falsify || raw.sealed.date) && !n.sealed) skipped.sealed++;
     if (typeof raw.createdAt === 'string' && raw.createdAt && n.createdAt !== raw.createdAt) skipped.dates++;
+    else if (('createdAt' in raw) && typeof raw.createdAt !== 'string') skipped.dates++;
     if ((('tags' in raw) && !Array.isArray(raw.tags)) || (('notes' in raw) && !Array.isArray(raw.notes))) skipped.lists++;
     if (Array.isArray(raw.priceLog) && n.priceLog.length < raw.priceLog.length) {
       skipped.prices += raw.priceLog.length - n.priceLog.length;
-    }
+    } else if (('priceLog' in raw) && !Array.isArray(raw.priceLog)) skipped.prices++;
   });
   if (ideas.length > MAX_IMPORT_IDEAS) {
     skipped.ideas = ideas.length - MAX_IMPORT_IDEAS;
